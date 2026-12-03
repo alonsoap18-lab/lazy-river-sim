@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import gzip
 import hashlib
+import io
 import json
 from pathlib import Path
 
@@ -90,41 +91,94 @@ def render_supplier20_decision(*, source_bytes: bytes, depth_m: float,
     """Return whether the active DXF belongs to either completed comparison."""
     raw_sha = hashlib.sha256(source_bytes).hexdigest()
     normalized_sha = hashlib.sha256(source_bytes.replace(b"\r\n", b"\n")).hexdigest()
-    sha = raw_sha if raw_sha in (ORIGINAL_SHA, WIDE_SHA) else normalized_sha
+    sha = (WIDE_SHA if raw_sha == WIDE_LF_SHA else
+           raw_sha if raw_sha in (ORIGINAL_SHA, WIDE_SHA) else normalized_sha)
     if sha not in (ORIGINAL_SHA, WIDE_SHA):
         return False
     data = load_archive()
     cases = data["cases"]
     best = cases["wide_relocated_70"]
-    st.subheader("Decisión provisional · 20 CF104")
-    st.success("El DXF ampliado con 20 bombas reubicadas y VFD al 70 % hipotético "
-               "fue la opción más equilibrada de las corridas guardadas. Sirve para "
-               "continuar el anteproyecto y presupuestar, no para fijar la compra o las tomas de obra.")
+    from core.riverflow_supplier_photo import load_supplier_photo
+    from core.riverflow_supplier_photo_cfd import (
+        ANGLE20, CURRENT, TANGENT, _row, load_pdf_bank_cfd,
+    )
+
+    photo_cases = load_pdf_bank_cfd()["result"]["cases"]
+    st.subheader("Decisión de trabajo · 20 CF104")
+    st.success("Usar el DXF ampliado y 20 CF104 ajustables como base de anteproyecto "
+               "y presupuesto. La posición y el VFD de obra siguen pendientes de "
+               "confirmación por Riverflow y revisión hidráulica.")
     if sha == ORIGINAL_SHA:
         st.info("Está viendo el DXF original. La opción recomendada procede del DXF "
                 "ampliado; cárguelo para comparar sus dimensiones con el menú activo.")
 
-    a, b, c, d = st.columns(4)
-    a.metric("Vuelta hidráulica proyectada", f"{best['lap_min']:.2f} min")
-    b.metric("Retorno local", f"{100 * best['reverse_fraction']:.1f} %")
-    c.metric("Zona ancha lenta", f"{100 * best['wide_slow_fraction']:.1f} %")
-    d.metric("Filtración teórica · 4 h", f"{data['wide_volume_m3'] / 4:,.0f} m³/h")
-    st.caption("Vuelta = suma de 67 secciones del campo CFD final, no recorrido de personas. "
-               "Retorno = volumen con velocidad longitudinal < −0,02 m/s. "
-               "Zona ancha lenta = volumen de paso < 0,15 m/s fuera de las descargas; "
-               "es un indicador comparativo, no un límite de seguridad. "
-               "Filtración y propulsión son circuitos separados.")
-
+    st.markdown("**Comparación más reciente · mismo DXF ampliado y 20 bombas**")
     st.dataframe([
-        _case_row("Original · 20 al 100 %", cases["original_reference_100"]),
-        _case_row("Original · VFD por zonas", cases["original_zonal"]),
-        _case_row("Ampliado · base 100 %", cases["wide_reference_100"]),
-        _case_row("Ampliado · reubicadas 100 %", cases["wide_relocated_100"]),
-        _case_row("Ampliado · reubicadas 70 %", best),
+        _row("Referencia local · 16 exterior / 4 interior", photo_cases[CURRENT]),
+        _row("Plano Riverflow · descarga tangencial supuesta", photo_cases[TANGENT]),
+        _row("Plano Riverflow · 20° al centro supuestos", photo_cases[ANGLE20]),
     ], hide_index=True, width="stretch")
-    st.caption("Las cinco filas se evaluaron con una máscara de 6 m alrededor de todas "
-               "las descargas ensayadas por cada DXF. Malla y método son iguales dentro "
-               "de cada diseño; los dos DXF tienen geometrías y volúmenes distintos.")
+    st.caption("Los tres casos usan 5.352 celdas, profundidad nominal 1,20 m, "
+               "Manning 0,013/0,025 y 319,9 m³/h por bomba a un VFD 70 % hipotético. "
+               "El plano se trasladó al DXF aproximadamente (±20 m); la orientación "
+               "de los puertos no fue confirmada. La referencia termina a 1.200 s y "
+               "los casos del plano continúan desde ese campo hasta 1.800 s. "
+               "La vuelta es una proyección hidráulica por secciones, no el tiempo "
+               "de una persona. La comparación todavía no valida compra ni seguridad.")
+
+    st.markdown("**Datos que cierran la decisión de ubicación y operación**")
+    st.dataframe([
+        {"Entregable": "Plano CAD de las 20 estaciones", "Uso":
+         "Fijar toma, descarga, margen, cota y dirección de los siete puertos"},
+        {"Entregable": "Caudal–altura y VFD por estación", "Uso":
+         "Calcular el caudal instalado con las pérdidas de cada circuito"},
+        {"Entregable": "Campo de velocidad del chorro", "Uso":
+         "Comprobar alcance longitudinal y cobertura de anchos y curvas"},
+        {"Entregable": "Base de la vuelta cercana a 35 min", "Uso":
+         "Comparar el método de Riverflow con la proyección de la app"},
+    ], hide_index=True, width="stretch")
+    st.caption("La filtración requiere por separado cotas y volumen definitivos, "
+               "tiempo de recambio elegido, curva del circuito y selección de filtros.")
+    with st.expander("Descargar tabla para completar con Riverflow"):
+        columns = ("numero_riverflow", "progresiva_aproximada_m", "margen_leida_del_plano",
+                   "x_descarga_m", "y_descarga_m", "cota_descarga_m",
+                   "x_toma_m", "y_toma_m", "angulo_horizontal_deg",
+                   "angulo_vertical_deg", "vfd_pct", "caudal_m3_h", "tdh_m",
+                   "velocidad_puertos_m_s", "ancho_cubierto_m",
+                   "alcance_validado_m")
+        stream = io.StringIO()
+        writer = csv.writer(stream)
+        writer.writerow(columns)
+        for station in load_supplier_photo()["positions"]:
+            writer.writerow((station["supplier_number"], station["chainage_m_approx"],
+                             station["bank"], *("" for _ in range(len(columns) - 3))))
+        st.download_button("Descargar CSV · 20 estaciones", stream.getvalue(),
+                           file_name="nya_riverflow_20_estaciones_datos_pendientes.csv",
+                           mime="text/csv", key="rf_supplier_20_data_request")
+        st.caption("Las progresivas y márgenes precargadas son lecturas aproximadas "
+                   "del plano; solicitar a Riverflow que las confirme o corrija.")
+
+    with st.expander("Archivo anterior · distribución local de 20 bombas"):
+        a, b, c, d = st.columns(4)
+        a.metric("Vuelta hidráulica proyectada", f"{best['lap_min']:.2f} min")
+        b.metric("Retorno local", f"{100 * best['reverse_fraction']:.1f} %")
+        c.metric("Zona ancha lenta", f"{100 * best['wide_slow_fraction']:.1f} %")
+        d.metric("Filtración teórica · 4 h", f"{data['wide_volume_m3'] / 4:,.0f} m³/h")
+        st.caption("Vuelta = suma de 67 secciones del campo CFD final, no recorrido "
+                   "de personas. Retorno = volumen con velocidad longitudinal "
+                   "< −0,02 m/s. Zona ancha lenta = volumen de paso < 0,15 m/s "
+                   "fuera de las descargas; indicador comparativo. Filtración y "
+                   "propulsión son circuitos separados.")
+        st.dataframe([
+            _case_row("Original · 20 al 100 %", cases["original_reference_100"]),
+            _case_row("Original · VFD por zonas", cases["original_zonal"]),
+            _case_row("Ampliado · base 100 %", cases["wide_reference_100"]),
+            _case_row("Ampliado · reubicadas 100 %", cases["wide_relocated_100"]),
+            _case_row("Ampliado · reubicadas 70 %", best),
+        ], hide_index=True, width="stretch")
+        st.caption("Estas cinco filas pertenecen al archivo anterior. La máscara de "
+                   "6 m y el método son iguales dentro de cada DXF; ambos DXF tienen "
+                   "geometrías y volúmenes distintos.")
 
     mismatches = []
     if sha != WIDE_SHA:
@@ -146,13 +200,14 @@ def render_supplier20_decision(*, source_bytes: bytes, depth_m: float,
     if not layout_matches:
         mismatches.append("posiciones/orillas")
     if mismatches:
-        st.warning("El menú activo difiere de este ensayo en: " + ", ".join(mismatches) +
-                   ". Cambiar controles no vuelve a ejecutar OpenFOAM; la tabla y las "
-                   "animaciones conservan sus entradas archivadas.")
+        st.warning("El menú activo difiere del archivo local anterior en: " +
+                   ", ".join(mismatches) + ". Cambiar controles no vuelve a "
+                   "ejecutar OpenFOAM; las comparaciones conservan sus entradas archivadas.")
     else:
         st.info("DXF, profundidad, Manning, cantidad, VFD, caudal unitario y "
-                "posiciones/orillas coinciden con el ensayo guardado. El perfil de playa "
-                "del modelo rápido y la malla CFD usan discretizaciones distintas.")
+                "posiciones/orillas coinciden con el archivo local anterior. "
+                "El perfil de playa del modelo rápido y la malla CFD usan "
+                "discretizaciones distintas.")
     if abs(turnover_h - 4) > .01:
         st.caption(f"El menú calcula filtración a {turnover_h:g} h; la cifra de la tarjeta "
                    "corresponde exclusivamente al ensayo de 4 h.")
