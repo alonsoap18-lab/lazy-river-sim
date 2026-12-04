@@ -18,6 +18,9 @@ from core.beach_geometry import check_beach_ramp, compute_beach_geometry
 from core.centerline import signed_centerline_area
 from core.filtration import calculate_backwash, calculate_pipe_losses, evaluate_filtration
 from core.filtration_catalog import screen_pump_families
+from core.defender_filtration import (DATASHEET_URL as DEFENDER_DATASHEET_URL,
+                                     MANUAL_URL as DEFENDER_MANUAL_URL,
+                                     STANDARD_MODELS, screen_defender)
 from core.geometry_audit import audit_geometry
 from core.riverflow_2d import compute_field_2d
 from core.riverflow_3d_pilot import assess_speed_band
@@ -1049,6 +1052,18 @@ def main():
                 ["Sensibilidad del 2 %", "Simulación experimental"])
     tab_hydraulic = hydraulic_content
     with tab_filtration:
+        st.subheader("Tecnología de filtración · comparar capacidad")
+        filter_technology = st.selectbox(
+            "Tipo de filtro para la comparación",
+            ["Referencia de arena · tasa editable", "Defender · perlita regenerativa"],
+            key="rf_filter_technology")
+        defender_model = None
+        if filter_technology.startswith("Defender"):
+            defender_model = st.selectbox(
+                "Defender estándar · modelo de ficha 2023",
+                STANDARD_MODELS, index=len(STANDARD_MODELS) - 1,
+                format_func=lambda item: f"{item.name} · {item.maximum_m3_h:g} m³/h máximo recomendado",
+                key="rf_defender_model")
         tab_guided = st.container()
         tab_treatment = st.expander("Comprobaciones avanzadas de tratamiento", expanded=False)
     with tab_equipment:
@@ -2248,11 +2263,33 @@ def main():
                    "(https://www.cdc.gov/model-aquatic-health-code/media/pdfs/2024/11/5th-Ed-MAHC-Code-508.pdf) "
                    "indica 2 h o menos para lazy rivers, pero NO es ley costarricense. "
                    "Ninguno de estos caudales es consumo de agua nueva ni se suma a Riverflow.")
-        candidate_rate = st.number_input("Tasa de filtración de prueba (m/h)", 1.0, 60.0,
-                                          20.0, 1.0,
-                                          help="Hipótesis para comparar áreas, NO una recomendación de diseño ni un límite normativo. La tasa final depende del tipo y fabricante del filtro.")
-        candidate_area = st.number_input("Área efectiva por filtro candidato (m²; 0 si no se conoce)",
-                                          0.0, 200.0, 0.0, 1.0)
+        if defender_model is None:
+            candidate_rate = st.number_input("Tasa de filtración de prueba (m/h)", 1.0, 60.0,
+                                              20.0, 1.0,
+                                              help="Hipótesis para comparar áreas, NO una recomendación de diseño ni un límite normativo. La tasa final depende del tipo y fabricante del filtro.")
+            candidate_area = st.number_input("Área efectiva por filtro candidato (m²; 0 si no se conoce)",
+                                              0.0, 200.0, 0.0, 1.0)
+        else:
+            candidate_area = defender_model.area_m2
+            candidate_rate = defender_model.maximum_m3_h / candidate_area
+            defender_screen = screen_defender(plan.filtration_flow_m3_h, defender_model)
+            st.markdown("**Defender · capacidad de ficha, no compra definida**")
+            dc1, dc2, dc3 = st.columns(3)
+            dc1.metric("Máximo recomendado por vaso", f"{defender_model.maximum_m3_h:,.1f} m³/h")
+            dc2.metric("Mínimo activo por caudal", str(defender_screen.required_active))
+            dc3.metric("Instalados si se reserva uno", str(defender_screen.installed_with_one_spare))
+            st.caption(f"{plan.filtration_flow_m3_h:,.0f} m³/h ÷ "
+                       f"{defender_model.maximum_m3_h:,.1f} m³/h = "
+                       f"{defender_screen.required_active} vasos activos, redondeando hacia arriba. "
+                       f"A ese reparto: {defender_screen.per_active_m3_h:,.1f} m³/h por vaso. "
+                       "La reserva solo funciona si bombas, válvulas y colectores pueden "
+                       "mantener el caudal con un vaso fuera.")
+            if not defender_screen.within_recommended_range:
+                st.warning("El reparto queda fuera del rango mínimo–máximo recomendado "
+                           "del modelo elegido; pruebe otro tamaño o combinación.")
+            st.caption("[Ficha Defender estándar 2023](" + DEFENDER_DATASHEET_URL + "): "
+                       "tasa recomendada 1,22–3,42 m/h. El límite NSF mayor de "
+                       "4,89 m/h no se usa para dimensionar este anteproyecto.")
         total_filter_area = plan.filtration_flow_m3_h / candidate_rate
         st.metric("Área total de filtración · hipótesis", f"{total_filter_area:,.1f} m²")
         if candidate_area > 0:
@@ -2292,7 +2329,11 @@ def main():
                                        help="Solo activar si la reserva tiene capacidad equivalente y "
                                             "el sistema de transferencia está previsto.")
         fc1, fc2 = st.columns(2)
-        installed_filters = fc1.number_input("Filtros instalados · escenario", 0, 200, 0, 1)
+        default_filters = (defender_screen.installed_with_one_spare
+                           if defender_model is not None else 0)
+        installed_filters = fc1.number_input("Filtros instalados · escenario", 0, 200,
+                                              default_filters, 1,
+                                              key=f"rf_filters_installed_{'defender' if defender_model else 'generic'}")
         unavailable_filters = fc2.number_input("Filtros fuera de servicio", 0,
                                                  installed_filters, 0, 1)
         filtration = evaluate_filtration(
@@ -2320,27 +2361,60 @@ def main():
                            if filtration.actual_filter_rate_m_h is not None else "Dato requerido"),
              "Estado": filtration.filter_status},
         ], width="stretch", hide_index=True)
+        if defender_model is not None:
+            remaining_capacity = max(installed_filters - 1, 0) * defender_model.maximum_m3_h
+            st.metric("Capacidad de filtros con uno fuera · máximo de ficha",
+                      f"{remaining_capacity:,.1f} m³/h")
+            if remaining_capacity < plan.filtration_flow_m3_h:
+                st.warning("Con un Defender fuera por precapa, mantenimiento o avería, "
+                           "los restantes no cubren el caudal de tratamiento elegido.")
+            else:
+                st.info("La capacidad nominal de los vasos restantes cubre el caudal "
+                        "elegido. Falta verificar bomba a TDH con filtro cargado, "
+                        "colectores y secuencia de válvulas para confirmar N−1.")
         st.caption("N−1 usa el caudal demostrado de las bombas que quedan; "
                    "solo cuenta la reserva si se activa su relevo. No supone que las restantes "
                    "aumenten automáticamente su caudal. "
-                   "La tasa máxima del filtro es solo la hipótesis editable anterior.")
-        st.markdown("**Retrolavado — cálculo de un evento**")
-        bw1, bw2, bw3 = st.columns(3)
-        wash_rate = bw1.number_input("Tasa de retrolavado (m/h; 0 = pendiente)",
-                                      0.0, 100.0, 0.0, 1.0)
-        wash_minutes = bw2.number_input("Duración del lavado (min; 0 = pendiente)",
-                                         0.0, 60.0, 0.0, 1.0)
-        wash_parallel = bw3.number_input("Filtros simultáneos en lavado", 1, 20, 1, 1)
-        if candidate_area > 0 and wash_rate > 0 and wash_minutes > 0:
-            bw = calculate_backwash(candidate_area, wash_rate, wash_minutes,
-                                    0.0, 0.0, wash_parallel)
-            st.metric("Agua por evento de lavado · sin enjuague", f"{bw.wash_volume_m3:,.1f} m³")
-            st.caption(f"Caudal instantáneo de lavado: {bw.flow_m3_h:,.1f} m³/h. "
-                       "Faltan enjuague, reserva operativa y destino del efluente para dimensionar "
-                       "el tanque o el agua nueva diaria.")
+                   + ("La capacidad Defender proviene de la ficha, pero no sustituye "
+                      "el punto de operación de la planta." if defender_model else
+                      "La tasa máxima del filtro es solo la hipótesis editable anterior."))
+        if defender_model is not None:
+            st.markdown("**Regeneración y precapa · operación Defender**")
+            st.info("El ciclo de 'bump' desprende y reutiliza la perlita sin retrolavado "
+                    "de arena. Tras arrancar o regenerar, la válvula de efluente queda "
+                    "cerrada y el agua recircula por el lazo de precapa; la ficha de "
+                    "operación de 2025 fija 10 minutos de precapa. Ese vaso no aporta "
+                    "caudal filtrado al río durante el ciclo. La perlita agotada sí se "
+                    "purga periódicamente a desagüe: prever reposición y manejo del efluente.")
+            st.caption("La precapa visible puede formarse en 3–5 min, pero el manual "
+                       "indica un ciclo mínimo de 10 min. La unidad requiere "
+                       "válvulas de efluente y precapa accionadas por aire, controlador, "
+                       "aire comprimido acondicionado y separador de agua. El compresor "
+                       "figura como suministro opcional del paquete, no como componente "
+                       "que siempre venga incluido. [Manual 2025](" + DEFENDER_MANUAL_URL + ").")
+            with st.expander("Comparar purga de perlita · datos pendientes"):
+                st.write("Solicitar para el modelo concreto: volumen por recambio de "
+                         "perlita, frecuencia esperada, caudal instantáneo de descarga, "
+                         "calidad del efluente y requisitos del sistema de aire. "
+                         "No se reutiliza aquí el cálculo de retrolavado de arena.")
         else:
-            st.info("Para calcular retrolavado, ingrese área real del filtro, tasa y duración "
-                    "según su ficha técnica. No se presupone un tanque de tamaño fijo.")
+            st.markdown("**Retrolavado — cálculo de un evento**")
+            bw1, bw2, bw3 = st.columns(3)
+            wash_rate = bw1.number_input("Tasa de retrolavado (m/h; 0 = pendiente)",
+                                          0.0, 100.0, 0.0, 1.0)
+            wash_minutes = bw2.number_input("Duración del lavado (min; 0 = pendiente)",
+                                             0.0, 60.0, 0.0, 1.0)
+            wash_parallel = bw3.number_input("Filtros simultáneos en lavado", 1, 20, 1, 1)
+            if candidate_area > 0 and wash_rate > 0 and wash_minutes > 0:
+                bw = calculate_backwash(candidate_area, wash_rate, wash_minutes,
+                                        0.0, 0.0, wash_parallel)
+                st.metric("Agua por evento de lavado · sin enjuague", f"{bw.wash_volume_m3:,.1f} m³")
+                st.caption(f"Caudal instantáneo de lavado: {bw.flow_m3_h:,.1f} m³/h. "
+                           "Faltan enjuague, reserva operativa y destino del efluente para dimensionar "
+                           "el tanque o el agua nueva diaria.")
+            else:
+                st.info("Para calcular retrolavado, ingrese área real del filtro, tasa y duración "
+                        "según su ficha técnica. No se presupone un tanque de tamaño fijo.")
         with st.expander("Comprobar una tubería de filtración · Darcy–Weisbach"):
             st.caption("Cálculo de un tramo definido por el usuario; no calcula toda la TDH de la planta "
                        "ni selecciona automáticamente un diámetro o una bomba.")
@@ -2389,8 +2463,11 @@ def main():
              "Criterio de fase 1": f"Caudal conjunto filtrado ≥ {plan.filtration_flow_m3_h:,.0f} m³/h a la TDH de la planta",
              "Pendiente": "Curva H–Q, pérdidas y redundancia"},
             {"Componente": "Filtros",
-             "Criterio de fase 1": f"Área total ilustrativa {total_filter_area:,.1f} m² con {candidate_rate:.0f} m/h",
-             "Pendiente": "Tipo, tasa admisible y retrolavado según fabricante"},
+             "Criterio de fase 1": (f"Defender {defender_model.name}: {defender_screen.required_active} activos + 1 reserva"
+                                    if defender_model else
+                                    f"Área total ilustrativa {total_filter_area:,.1f} m² con {candidate_rate:.0f} m/h"),
+             "Pendiente": ("TDH con perlita cargada, precapa, colectores y purga"
+                           if defender_model else "Tipo, tasa admisible y retrolavado según fabricante")},
             {"Componente": "Desinfección y control de pH",
              "Criterio de fase 1": "Dosificación y medición continuas",
              "Pendiente": "Demanda química, tecnología y diseño sanitario"},
@@ -2398,10 +2475,15 @@ def main():
              "Criterio de fase 1": "Balance, captación y distribución sin zonas muertas",
              "Pendiente": "Volumen, reboses y perfil de niveles"},
             {"Componente": "Instrumentación y descarga",
-             "Criterio de fase 1": "Medidor de caudal filtrado, presiones y manejo de retrolavado",
+             "Criterio de fase 1": ("Caudalímetro, ΔP, aire comprimido y purga de perlita"
+                                    if defender_model else
+                                    "Medidor de caudal filtrado, presiones y manejo de retrolavado"),
              "Pendiente": "Destino autorizado, alarmas y operación"},
         ], width="stretch", hide_index=True)
-        st.warning("La tasa de filtración de prueba no valida filtros ni permite fijar su cantidad final. "
+        st.warning(("La capacidad de ficha Defender no verifica la bomba de recirculación ni la TDH real. "
+                    if defender_model else
+                    "La tasa de filtración de prueba no valida filtros ni permite fijar su cantidad final. ")
+                   +
                    "Confirmar calidad y capacidad del pozo, norma sanitaria aplicable en Liberia, "
                    "aforo máximo y diseño de la planta de tratamiento con profesionales responsables.")
         st.markdown("Como referencia internacional, el [MAHC 2024 del CDC](https://www.cdc.gov/model-aquatic-health-code/media/pdfs/2024/11/5th-Ed-MAHC-Code-508.pdf) "
@@ -2422,6 +2504,12 @@ def main():
         st.markdown(f"**¿De dónde sale?** {plan.volume_m3:,.0f} m³ ÷ {turnover_h:.1f} h = "
                     f"**{plan.filtration_flow_m3_h:,.0f} m³/h** que deben atravesar realmente "
                     "el tratamiento. El objetivo de horas se cambia en el menú lateral.")
+        if defender_model is not None:
+            st.caption("Ruta de tratamiento propuesta: captación del río → colador de cabellos "
+                       "→ bombas de recirculación → Defender → desinfección y control de pH "
+                       "→ retornos distribuidos. En precapa, el agua circula dentro del lazo "
+                       "del filtro y no se cuenta como agua tratada entregada al río. "
+                       "Las 20 CF104 de propulsión siguen siendo un circuito independiente.")
         guided_duty = st.number_input("Bombas de filtración activas para comparar",
                                       min_value=2, max_value=50, step=1,
                                       key="filtration_active_pumps",
@@ -2471,20 +2559,32 @@ def main():
                    "de la planta y leer su caudal en esa TDH. HP no equivale a caudal garantizado. "
                    "Disponibilidad, voltaje y certificación para Costa Rica siguen pendientes.")
         st.markdown("**Filtros · ejemplo para entender escala**")
-        example_filter_area = 5.0
-        example_count = ceil(plan.filtration_flow_m3_h /
-                             (example_filter_area * candidate_rate))
-        ef1, ef2, ef3 = st.columns(3)
-        ef1.metric("Filtro de ejemplo", "Waterco M5000 · 5,0 m²")
-        ef2.metric("Tasa de prueba editable", f"{candidate_rate:.0f} m/h")
-        ef3.metric("Filtros activos · aritmética", str(example_count))
-        st.caption(f"Cálculo: {plan.filtration_flow_m3_h:,.0f} m³/h ÷ "
-                   f"(5,0 m² × {candidate_rate:.0f} m/h) = {example_count} filtros activos "
-                   "redondeando hacia arriba. No incluye reserva ni demuestra que la tasa de prueba "
-                   "sea válida para el medio filtrante elegido. "
-                   "[Área M5000 publicada por Waterco]"
-                   "(https://watercocn.waterco.com/waterco/catalogues/water-treatment/"
-                   "waterco_ps_cfilters.pdf).")
+        if defender_model is not None:
+            defender_quick = screen_defender(plan.filtration_flow_m3_h, defender_model)
+            ef1, ef2, ef3 = st.columns(3)
+            ef1.metric("Defender de referencia", defender_model.name)
+            ef2.metric("Activos por caudal de ficha", str(defender_quick.required_active))
+            ef3.metric("Con uno de reserva", str(defender_quick.installed_with_one_spare))
+            st.caption("Una o dos unidades de este modelo aportarían como máximo "
+                       f"{2 * defender_model.maximum_m3_h:,.1f} m³/h dentro del rango "
+                       "recomendado. La precapa deja temporalmente fuera al vaso que "
+                       "la realiza; el conjunto debe conservar el recambio elegido. "
+                       "[Ficha técnica](" + DEFENDER_DATASHEET_URL + ").")
+        else:
+            example_filter_area = 5.0
+            example_count = ceil(plan.filtration_flow_m3_h /
+                                 (example_filter_area * candidate_rate))
+            ef1, ef2, ef3 = st.columns(3)
+            ef1.metric("Filtro de ejemplo", "Waterco M5000 · 5,0 m²")
+            ef2.metric("Tasa de prueba editable", f"{candidate_rate:.0f} m/h")
+            ef3.metric("Filtros activos · aritmética", str(example_count))
+            st.caption(f"Cálculo: {plan.filtration_flow_m3_h:,.0f} m³/h ÷ "
+                       f"(5,0 m² × {candidate_rate:.0f} m/h) = {example_count} filtros activos "
+                       "redondeando hacia arriba. No incluye reserva ni demuestra que la tasa de prueba "
+                       "sea válida para el medio filtrante elegido. "
+                       "[Área M5000 publicada por Waterco]"
+                       "(https://watercocn.waterco.com/waterco/catalogues/water-treatment/"
+                       "waterco_ps_cfilters.pdf).")
         with st.expander("Explicarme los números y qué falta para elegir equipos"):
             st.markdown("**Caudal por bomba:** necesidad de tratamiento ÷ bombas en marcha. "
                         "**N−1:** necesidad ÷ bombas restantes; solo es una exigencia, no la capacidad real. "
