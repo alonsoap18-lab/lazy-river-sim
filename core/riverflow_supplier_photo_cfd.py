@@ -9,6 +9,7 @@ from pathlib import Path
 
 import streamlit as st
 import streamlit.components.v1 as components
+import plotly.graph_objects as go
 
 from core.riverflow_supplier20_archive import WIDE_SHA
 
@@ -52,6 +53,34 @@ def _row(label: str, case: dict) -> dict:
     }
 
 
+def section_velocity_figure(cases: dict) -> go.Figure:
+    """Compare archived section speeds without mixing the earlier CFD archive."""
+    fig = go.Figure()
+    styles = (
+        (CURRENT, "Referencia local", "#2563eb", "solid"),
+        (TANGENT, "Plano Riverflow · tangencial", "#d97706", "solid"),
+        (ANGLE20, "Plano Riverflow · 20° al centro", "#7c3aed", "dash"),
+    )
+    for key, label, color, dash in styles:
+        values = cases[key]["section_mean_m_s"]
+        if len(values) != 67:
+            raise ValueError("El perfil CFD debe contener 67 secciones de 8 m.")
+        fig.add_trace(go.Scatter(
+            x=[8*i + 4 for i in range(67)], y=values, mode="lines",
+            name=label, line=dict(color=color, width=2.5, dash=dash),
+            hovertemplate="Progresiva %{x:.0f} m<br>Avance medio %{y:.3f} m/s<extra>%{fullData.name}</extra>"))
+    fig.add_hrect(y0=0, y1=.15, fillcolor="#fef3c7", opacity=.35,
+                  line_width=0, annotation_text="Referencia diagnóstica: <0,15 m/s",
+                  annotation_position="top left")
+    fig.update_layout(
+        height=345, margin=dict(l=30, r=15, t=20, b=35),
+        xaxis=dict(title="Progresiva desde la playa principal (m)", range=[0, 536]),
+        yaxis=dict(title="Avance longitudinal medio de la sección (m/s)", rangemode="tozero"),
+        legend=dict(orientation="h", y=-.35), hovermode="x unified",
+        uirevision="supplier20-section-comparison")
+    return fig
+
+
 def render_pdf_bank_cfd() -> None:
     report = load_pdf_bank_cfd()
     cases = report["result"]["cases"]
@@ -93,13 +122,19 @@ def render_pdf_bank_cfd() -> None:
                "agregada; faltan la dirección medida de cada chorro y comprobaciones "
                "de malla y paso temporal antes de elegir compra o certificar seguridad.")
 
-    if not st.checkbox("Cargar visor CFD 2D/3D", key="supplier_pdf_cfd_load"):
-        return
+    st.info("Los campos animados de estos tres casos están reunidos en «Mapa y flujo» "
+            "→ «Plano y recorrido 2D/3D». Allí se conserva un solo visor para "
+            "comparar posición, dirección y velocidad.")
+
+
+def render_cfd_viewer(*, key: str) -> None:
+    """A single viewer for the three archived CFD layouts on the widened DXF."""
+    load_pdf_bank_cfd()
     scenario = st.radio("Escenario CFD", [
         "Referencia local", "Riverflow · tangencial", "Riverflow · 20° al centro"],
-        horizontal=True, key="supplier_pdf_cfd_scenario")
+        horizontal=True, key=f"{key}_scenario")
     view = st.radio("Vista CFD", ["2D animado", "3D interactivo"],
-                    horizontal=True, key="supplier_pdf_cfd_view")
+                    horizontal=True, key=f"{key}_view")
     suffix = "2d" if view == "2D animado" else "3d"
     name = {
         "Referencia local": ROOT / "assets" / "cfd_supplier20" / f"flow_{suffix}.html.gz",

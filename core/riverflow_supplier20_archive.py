@@ -101,23 +101,49 @@ def render_supplier20_decision(*, source_bytes: bytes, depth_m: float,
     from core.riverflow_supplier_photo import load_supplier_photo
     from core.riverflow_supplier_photo_cfd import (
         ANGLE20, CURRENT, TANGENT, _row, load_pdf_bank_cfd,
+        section_velocity_figure,
     )
 
     photo_cases = load_pdf_bank_cfd()["result"]["cases"]
     st.subheader("Decisión de trabajo · 20 CF104")
     st.success("Usar el DXF ampliado y 20 CF104 ajustables como base de anteproyecto "
                "y presupuesto. La posición y el VFD de obra siguen pendientes de "
-               "confirmación por Riverflow y revisión hidráulica.")
+               "validación hidráulica; el estudio local no exige contratar otra corrida.")
     if sha == ORIGINAL_SHA:
         st.info("Está viendo el DXF original. La opción recomendada procede del DXF "
                 "ampliado; cárguelo para comparar sus dimensiones con el menú activo.")
 
     st.markdown("**Comparación más reciente · mismo DXF ampliado y 20 bombas**")
-    st.dataframe([
-        _row("Referencia local · 16 exterior / 4 interior", photo_cases[CURRENT]),
-        _row("Plano Riverflow · descarga tangencial supuesta", photo_cases[TANGENT]),
-        _row("Plano Riverflow · 20° al centro supuestos", photo_cases[ANGLE20]),
-    ], hide_index=True, width="stretch")
+    scenario_labels = {
+        "Referencia local": CURRENT,
+        "Plano Riverflow · tangencial": TANGENT,
+        "Plano Riverflow · 20° al centro": ANGLE20,
+    }
+    selected = st.radio("Escenario para leer", list(scenario_labels), index=1,
+                        horizontal=True, key="rf_decision_read_case")
+    selected_case = photo_cases[scenario_labels[selected]]
+    cards = st.columns(4)
+    cards[0].metric("Vuelta hidráulica",
+                    f"{selected_case['projected_stationary_hydraulic_lap_min']:.2f} min")
+    cards[1].metric("Retorno local",
+                    f"{100*selected_case['reverse_volume_fraction']:.2f} %")
+    cards[2].metric("Paso ancho lento",
+                    f"{100*selected_case['regions']['wide_passage']['volume_fraction_below_0_15']:.1f} %")
+    cards[3].metric("P95 en estrechos",
+                    f"{selected_case['regions']['narrow_passage']['p95_m_s']:.3f} m/s")
+    st.caption(f"Playa principal: mediana {selected_case['regions']['main_beach']['median_m_s']:.3f} m/s. "
+               "Los porcentajes corresponden al volumen de la malla en cada zona.")
+    with st.expander("Ver tabla de los tres escenarios"):
+        st.dataframe([
+            _row("Referencia local · 16 exterior / 4 interior", photo_cases[CURRENT]),
+            _row("Plano Riverflow · descarga tangencial supuesta", photo_cases[TANGENT]),
+            _row("Plano Riverflow · 20° al centro supuestos", photo_cases[ANGLE20]),
+        ], hide_index=True, width="stretch")
+    st.plotly_chart(section_velocity_figure(photo_cases), width="stretch")
+    st.caption("La línea muestra el avance medio por sección de 8 m, no la velocidad "
+               "de cada visitante. La franja <0,15 m/s es un indicador de diagnóstico, "
+               "no un límite de seguridad. Las zonas anchas y la playa se evalúan "
+               "por separado en la tabla.")
     st.caption("Los tres casos usan 5.352 celdas, profundidad nominal 1,20 m, "
                "Manning 0,013/0,025 y 319,9 m³/h por bomba a un VFD 70 % hipotético. "
                "El plano se trasladó al DXF aproximadamente (±20 m); la orientación "
@@ -126,20 +152,20 @@ def render_supplier20_decision(*, source_bytes: bytes, depth_m: float,
                "La vuelta es una proyección hidráulica por secciones, no el tiempo "
                "de una persona. La comparación todavía no valida compra ni seguridad.")
 
-    st.markdown("**Datos que cierran la decisión de ubicación y operación**")
+    st.markdown("**Datos pendientes y cómo tratarlos sin otra simulación pagada**")
     st.dataframe([
-        {"Entregable": "Plano CAD de las 20 estaciones", "Uso":
-         "Fijar toma, descarga, margen, cota y dirección de los siete puertos"},
-        {"Entregable": "Caudal–altura y VFD por estación", "Uso":
-         "Calcular el caudal instalado con las pérdidas de cada circuito"},
-        {"Entregable": "Campo de velocidad del chorro", "Uso":
-         "Comprobar alcance longitudinal y cobertura de anchos y curvas"},
-        {"Entregable": "Base de la vuelta cercana a 35 min", "Uso":
-         "Comparar el método de Riverflow con la proyección de la app"},
+        {"Dato": "Posición y orientación exactas", "Tratamiento actual":
+         "Mantener ±20 m y comparar las dos orientaciones ensayadas"},
+        {"Dato": "Caudal–altura y VFD instalado", "Tratamiento actual":
+         "Mostrar 70 % y 319,9 m³/h como hipótesis, no como consigna"},
+        {"Dato": "Alcance y cobertura de los chorros", "Tratamiento actual":
+         "Comparar retornos y zonas lentas; no asignar distancia fija al chorro"},
+        {"Dato": "Tiempo real de flotadores", "Tratamiento actual":
+         "Presentar la vuelta hidráulica por secciones como proyección"},
     ], hide_index=True, width="stretch")
     st.caption("La filtración requiere por separado cotas y volumen definitivos, "
                "tiempo de recambio elegido, curva del circuito y selección de filtros.")
-    with st.expander("Descargar tabla para completar con Riverflow"):
+    with st.expander("Descargar ficha de 20 estaciones · completar cuando haya datos"):
         columns = ("numero_riverflow", "progresiva_aproximada_m", "margen_leida_del_plano",
                    "x_descarga_m", "y_descarga_m", "cota_descarga_m",
                    "x_toma_m", "y_toma_m", "angulo_horizontal_deg",
@@ -156,7 +182,8 @@ def render_supplier20_decision(*, source_bytes: bytes, depth_m: float,
                            file_name="nya_riverflow_20_estaciones_datos_pendientes.csv",
                            mime="text/csv", key="rf_supplier_20_data_request")
         st.caption("Las progresivas y márgenes precargadas son lecturas aproximadas "
-                   "del plano; solicitar a Riverflow que las confirme o corrija.")
+                   "del plano. Los campos vacíos pueden completarse con diseño local "
+                   "o mediciones de puesta en marcha; la app no los presupone.")
 
     with st.expander("Archivo anterior · distribución local de 20 bombas"):
         a, b, c, d = st.columns(4)
@@ -212,10 +239,9 @@ def render_supplier20_decision(*, source_bytes: bytes, depth_m: float,
         st.caption(f"El menú calcula filtración a {turnover_h:g} h; la cifra de la tarjeta "
                    "corresponde exclusivamente al ensayo de 4 h.")
 
-    with st.expander("Ver flujo del DXF ampliado · ensayo guardado", expanded=False):
-        show_view = st.checkbox("Cargar visor interactivo", key="supplier20_load_view")
-        if show_view:
-            render_archived_flow(key="supplier20_archive_view")
+    st.caption("Para ver el campo animado de los tres casos, abra «Mapa y flujo» "
+               "→ «Plano y recorrido 2D/3D». Las comparaciones anteriores siguen "
+               "disponibles en los archivos desplegables de esta hoja.")
     with st.expander("Ver las 20 posiciones provisionales", expanded=False):
         with (ARCHIVE / "locations.csv").open(encoding="utf-8-sig", newline="") as file:
             st.dataframe(list(csv.DictReader(file)), hide_index=True, width="stretch")

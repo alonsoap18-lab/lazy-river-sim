@@ -59,10 +59,10 @@ from core.riverflow_placement import (cumulative_manning_resistance,
 from core.sph_public_sheet import render_sph_sheet
 from core.riverflow_local_cfd_archive import render_local_cfd_archive
 from core.riverflow_supplier20_archive import (archived_wide_layout, load_archive,
-                                               render_archived_flow,
                                                render_supplier20_decision,
                                                wide_dxf_bytes)
 from core.riverflow_supplier_photo import render_supplier_photo_sheet
+from core.riverflow_supplier_photo_cfd import render_cfd_viewer
 
 
 MODEL_VERSION = "riverflow-geometry-treatment-13-upload-scale-beach-audit"
@@ -1014,16 +1014,20 @@ def main():
     if "filtration_active_pumps" not in st.session_state:
         st.session_state["filtration_active_pumps"] = 6
 
-    # Navigation follows the decisions this preliminary model can currently support.
-    # Preserve the diagnostic/experimental views without presenting them as peers of
-    # the decision sheet. The optional 3D view reuses the active plan rather
-    # than solving a second hydraulic scenario.
-    (tab_decision, tab_map, tab_supplier, tab_hydraulic, tab_filtration,
-     tab_scenarios, tab_equipment, tab_flow, tab_references) = st.tabs(
-        ["Decisión · curva e impulso", "Plano y recorrido 2D/3D",
-         "Propuesta Riverflow · comparar", "Hidráulica Riverflow", "Filtración",
-         "Escenarios hipotéticos", "Equipos e instalación",
-         "Estudio de flujo · mover bombas", "Fuentes y límites"])
+    # Keep every established view, grouped by the decision it supports.
+    page_decision, page_map, page_compare, page_data = st.tabs(
+        ["Decisión", "Mapa y flujo", "Comparar escenarios", "Datos técnicos"])
+    tab_decision = page_decision
+    with page_map:
+        tab_map, tab_flow = st.tabs(
+            ["Plano y recorrido 2D/3D", "Estudio de flujo · mover bombas"])
+    with page_compare:
+        tab_supplier, tab_scenarios = st.tabs(
+            ["Propuesta Riverflow", "Escenarios hipotéticos"])
+    with page_data:
+        tab_hydraulic, tab_filtration, tab_equipment, tab_references = st.tabs(
+            ["Hidráulica Riverflow", "Filtración", "Equipos e instalación",
+             "Fuentes y límites"])
     with tab_decision:
         decision_content = st.container()
         tab_explain = st.expander("Cómo interpretar los resultados", expanded=False)
@@ -1093,19 +1097,18 @@ def main():
 
     with tab_map:
         if archived_case:
-            st.subheader("Flujo OpenFOAM guardado · referencia de 20 posiciones")
-            archived_results = load_archive()["cases"]["wide_relocated_70"]
-            st.caption(f"Vuelta hidráulica proyectada {archived_results['lap_min']:.2f} min · "
-                       f"retorno local {100 * archived_results['reverse_fraction']:.1f} % · "
-                       f"zona ancha lenta {100 * archived_results['wide_slow_fraction']:.1f} %. "
-                       "Son resultados del campo guardado, no una corrida nueva al abrir la web.")
+            st.subheader("Flujo OpenFOAM guardado · tres distribuciones de 20")
+            st.caption("Elija referencia local o una de las dos orientaciones ensayadas "
+                       "del plano de Riverflow. Los contornos y las bombas permanecen "
+                       "fijos al reproducir; solo avanzan los campos calculados y "
+                       "trazadores visuales. Son archivos CFD, no una corrida nueva.")
             if active_modules == 20:
-                render_archived_flow(key="rf_active_archived_view")
+                render_cfd_viewer(key="rf_active_archived_view")
             else:
                 st.warning(f"El escenario activo tiene {active_modules} bombas. La animación CFD "
                            "sigue siendo el ensayo de 20 y no representa esta cantidad.")
                 with st.expander("Ver animación histórica de 20 bombas"):
-                    render_archived_flow(key="rf_historical_archived_view")
+                    render_cfd_viewer(key="rf_historical_archived_view")
             st.divider()
             st.subheader(f"Plano recalculado · geometría y {active_modules} bombas activas")
             st.warning("El plano siguiente comparte el DXF con el ensayo guardado. "
@@ -2494,6 +2497,11 @@ def main():
 
     with tab_scenarios:
         st.subheader("Comparar dos hipótesis sobre el mismo DXF")
+        st.info("Este comparador recalcula el modelo rápido con el DXF y los controles "
+                "activos. Cambiar la cantidad de bombas aquí no ejecuta OpenFOAM. "
+                "Los campos CFD guardados de 20 bombas se consultan en «Mapa y flujo»; "
+                "las pruebas antiguas de otras cantidades pertenecen al DXF original "
+                "y no sirven para elegir equipos del DXF ampliado.")
         st.warning(f"Los colores, velocidades y vueltas de ambos planos usan "
                    f"{transfer_pct:.1f}% de energía útil no medida y un reparto lateral "
                    "hipotético. Compare el caudal local de bomba y la filtración por "
